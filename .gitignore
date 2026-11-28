@@ -38,5 +38,19 @@ Thumbs.db
 # 工具生成的临时分享包
 .trae-html-share-packages/
 
+# 便携版 Node 运行环境 / 本地运行时
+node-portable/
+portable-node/
+nodejs/
+node-v*/
+runtime/node/
+.npm/
+.pnpm-store/
+
+# 测试截图 / 临时输出
+.screenshots/
+tmp/
+*.tmp
+
 # 本地覆盖
 *.local
