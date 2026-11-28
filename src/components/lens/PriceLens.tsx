@@ -2,13 +2,23 @@
  * 价格透镜 · 可运行占位实现（B 角色可整体替换）
  * 契约：见 shared/types.ts 的 PriceLensProps；使用次数通过 onUsesChange 回写主页面。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { analyzePurchase, estimateTotalUses } from '../../core';
 import { priceLens } from '../../core/compute';
 import { formatShare, formatYuan } from '../../shared/money';
 import type { PriceLensProps } from '../../shared/types';
 import { Stat } from '../Stat';
 
 const USE_PRESETS = [10, 30, 100, 156, 300];
+
+const estimateInputStyle = {
+  width: 64,
+  padding: '6px 8px',
+  borderRadius: 8,
+  border: '1px solid rgba(16, 16, 16, 0.14)',
+  fontSize: 12,
+  background: '#fff',
+} as const;
 
 export function PriceLens({
   items,
@@ -26,10 +36,35 @@ export function PriceLens({
   const lens = item ? priceLens(item, availableCents) : null;
 
   const [usesDraft, setUsesDraft] = useState(() => String(item?.expectedUses ?? 100));
+  const [yearsDraft, setYearsDraft] = useState('2');
+  const [weeklyDraft, setWeeklyDraft] = useState('3');
 
   useEffect(() => {
     setUsesDraft(String(item?.expectedUses ?? 100));
   }, [item?.id, item?.expectedUses]);
+
+  const estimate = estimateTotalUses(yearsDraft, weeklyDraft);
+
+  const alternatives = useMemo(
+    () =>
+      items
+        .filter((entry) => entry.id !== item?.id)
+        .map((entry) => ({ name: entry.name, priceCents: entry.priceCents })),
+    [items, item?.id],
+  );
+
+  const analysis = useMemo(
+    () =>
+      item
+        ? analyzePurchase({
+            priceCents: item.priceCents,
+            budgetCents: availableCents,
+            uses: item.expectedUses,
+            alternatives,
+          })
+        : null,
+    [item, availableCents, alternatives],
+  );
 
   if (!item || !lens) {
     return (
@@ -122,6 +157,15 @@ export function PriceLens({
           value={formatYuan(lens.costPerUseCents)}
           hint={`按 ${item.expectedUses} 次计算`}
         />
+        <Stat
+          label="机会成本参考"
+          value={analysis?.opportunity ? analysis.opportunity.name : '—'}
+          hint={
+            analysis?.opportunity
+              ? `同样这笔钱也可选择 ${formatYuan(analysis.opportunity.priceCents)} 的${analysis.opportunity.name}`
+              : '清单里暂无其他商品可比较'
+          }
+        />
       </div>
 
       <div className="uses">
@@ -168,6 +212,47 @@ export function PriceLens({
               {preset} 次
             </button>
           ))}
+        </div>
+
+        <div
+          style={{
+            marginTop: 10,
+            padding: 10,
+            borderRadius: 12,
+            background: 'rgba(255, 255, 255, 0.6)',
+          }}
+        >
+          <p style={{ margin: 0, fontSize: 12, fontWeight: 700 }}>按年限估算使用次数</p>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>
+            <input
+              aria-label="预计使用年限"
+              inputMode="decimal"
+              value={yearsDraft}
+              onChange={(event) => setYearsDraft(event.target.value)}
+              style={estimateInputStyle}
+            />
+            <span style={{ fontSize: 12, opacity: 0.7 }}>年 · 每周</span>
+            <input
+              aria-label="每周使用频率"
+              inputMode="numeric"
+              value={weeklyDraft}
+              onChange={(event) => setWeeklyDraft(event.target.value)}
+              style={estimateInputStyle}
+            />
+            <span style={{ fontSize: 12, opacity: 0.7 }}>次</span>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              disabled={!estimate.totalUses}
+              onClick={() => estimate.totalUses && commitUses(estimate.totalUses)}
+            >
+              {estimate.totalUses ? `使用 ${estimate.totalUses} 次` : '填写后估算'}
+            </button>
+          </div>
+          <p style={{ margin: '6px 0 0', fontSize: 11, opacity: 0.65 }}>
+            {estimate.assumption ??
+              '按每年 52 周、每周使用频率与年限估算；未填写则不推算，也不猜测使用频率。'}
+          </p>
         </div>
       </div>
 

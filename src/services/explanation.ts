@@ -1,3 +1,4 @@
+import { buildParallelPaths, type ParallelPathId } from '../core/analysis';
 import { formatCents, formatRatio, safeCents, safeRatio } from '../core/money';
 import { summarizeScenario, type ScenarioSummary } from '../core/scenario';
 
@@ -27,6 +28,21 @@ export type ExplanationFallbackReason =
   | 'NETWORK_ERROR'
   | 'INVALID_REQUEST';
 
+/** 单条平行人生解释：结构字段来自 core，文字来自基础规则或模型。 */
+export interface ParallelPathExplanation {
+  id: ParallelPathId;
+  label: string;
+  keptIds: string[];
+  keptItemNames: string[];
+  value: string;
+  tradeoff: string;
+  budgetImpact: string;
+  goalLink: string;
+  question: string;
+  spendCents: number;
+  balanceCents: number;
+}
+
 export interface Explanation {
   mode: ExplanationMode;
   requestId: string;
@@ -36,6 +52,8 @@ export interface Explanation {
   considerations: string[];
   /** 服务端按同一套 core 规则重算的结果，客户端可直接展示 */
   summary: ScenarioSummary;
+  /** 三条平行人生路径；旧服务端不返回时省略，客户端降级不受影响 */
+  paths?: ParallelPathExplanation[];
   /** 基础模式的明确说明；AI 成功时为 null */
   notice: string | null;
 }
@@ -101,8 +119,30 @@ export function buildBasicExplanation(
     opportunityCost,
     considerations,
     summary,
+    paths: buildCorePathExplanations(payload),
     notice: NOTICE_TEXT[reason],
   };
+}
+
+/** 用 core 规则生成三条路径的结构（基础模式文字），金额不由模型决定。 */
+export function buildCorePathExplanations(payload: ExplanationRequestPayload): ParallelPathExplanation[] {
+  return buildParallelPaths({
+    items: payload.keptItems,
+    budgetCents: payload.budgetCents,
+    reserveCents: payload.reserveCents ?? 0,
+  }).map((path) => ({
+    id: path.id,
+    label: path.label,
+    keptIds: path.keptIds,
+    keptItemNames: path.keptItems.map((item) => item.name),
+    value: path.value,
+    tradeoff: path.tradeoff,
+    budgetImpact: path.budgetImpact,
+    goalLink: path.goalLink,
+    question: path.question,
+    spendCents: path.summary.spendCents,
+    balanceCents: path.summary.balanceCents,
+  }));
 }
 
 /** 基础模式里给用户看的建议条目上限，防止服务端/模型输出过长。 */
@@ -117,6 +157,46 @@ function readText(value: unknown, maxLength: number): string | null {
   const text = value.trim();
   if (!text || text.length > maxLength) return null;
   return text;
+}
+
+function normalizePaths(value: unknown): ParallelPathExplanation[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.length > 3) return null;
+
+  const result: ParallelPathExplanation[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw)) return null;
+    const id = raw.id;
+    if (id !== 'keep-all' && id !== 'recommended' && id !== 'defer') return null;
+    const label = readText(raw.label, 20);
+    const valueText = readText(raw.value, 300);
+    const tradeoff = readText(raw.tradeoff, 300);
+    const budgetImpact = readText(raw.budgetImpact, 300);
+    const goalLink = readText(raw.goalLink, 300);
+    const question = readText(raw.question, 200);
+    if (!label || !valueText || !tradeoff || !budgetImpact || !goalLink || !question) return null;
+    if (!Array.isArray(raw.keptIds) || !raw.keptIds.every((entry) => typeof entry === 'string')) return null;
+    if (!Array.isArray(raw.keptItemNames) || !raw.keptItemNames.every((entry) => typeof entry === 'string')) {
+      return null;
+    }
+    if (typeof raw.spendCents !== 'number' || !Number.isFinite(raw.spendCents)) return null;
+    if (typeof raw.balanceCents !== 'number' || !Number.isFinite(raw.balanceCents)) return null;
+
+    result.push({
+      id,
+      label,
+      keptIds: raw.keptIds as string[],
+      keptItemNames: raw.keptItemNames as string[],
+      value: valueText,
+      tradeoff,
+      budgetImpact,
+      goalLink,
+      question,
+      spendCents: raw.spendCents,
+      balanceCents: raw.balanceCents,
+    });
+  }
+  return result;
 }
 
 /** 严格校验服务端/模型返回的解释结构；失败返回 null 由调用方降级。 */
@@ -156,6 +236,9 @@ export function parseExplanation(value: unknown): Explanation | null {
     return null;
   }
 
+  const paths = normalizePaths(value.paths);
+  if (paths === null) return null;
+
   return {
     mode,
     requestId,
@@ -173,6 +256,7 @@ export function parseExplanation(value: unknown): Explanation | null {
       isEmpty: summary.isEmpty as boolean,
       isOverBudget: summary.isOverBudget as boolean,
     },
+    paths,
     notice: typeof value.notice === 'string' && value.notice.trim() ? value.notice : null,
   };
 }

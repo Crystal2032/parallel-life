@@ -207,3 +207,41 @@ $env:Path = "D:\DevEco Studio\tools\node;" + $env:Path
 - [ ] 接入真实 `/api/explain`，保留 fallback 与 `source` 字段。
 - [ ] 如需新增共享字段，先在 `docs/SPRINT.md` 第 7 节登记，再由 A 修改 `src/shared/types.ts`。
 - [ ] 不修改 `src/state/**`、`src/screens/**`、`src/styles.css` 的既有结构（可提需求）。
+
+---
+
+## 10. 第二阶段 intelligence-v2（feat/intelligence-v2）
+
+### 10.1 新增计算模块（B）
+
+- src/core/usage.ts：estimateTotalUses(years, weeklyUses)，每年按 52 周；缺失 / 零值 / 非法输入返回 null，不推算。
+- src/core/analysis.ts：
+  - buildParallelPaths({ items, budgetCents, reserveCents?, priorityIds?, context? })：固定三条路径 keep-all / recommended / defer，含价值、放弃项、预算影响、目标关系、待考虑问题、可核对依据。
+  - analyzePurchase({ priceCents, budgetCents, reserveCents?, uses, alternatives?, usageAssumption? })：预算 / 使用 / 余额 / 机会成本四维；机会成本只与用户填写的其他商品比较。
+- src/core/battle.ts：新增 recommendBattlePlan(items, { budgetCents, reserveCents?, priorityIds? })，确定性枚举 ≤6 件，返回推荐 + 淘汰项 + 3 条依据，无随机因素。
+- src/core/index.ts 追加 usage / analysis 导出。
+
+### 10.2 组件升级（保留原 Props 与回调）
+
+- BattleTool：使用 Item.importance 作为优先级排序；新增「智能组合」推荐卡（推荐 / 淘汰 / 总支出 / 剩余 / 依据，可采纳或忽略）；淘汰过渡动画（内联样式，未改全局 CSS）。
+- PriceLens：保留 onUsesChange；新增机会成本 Stat（与清单内其他商品比较）、使用年限 × 每周频率估算与假设说明；原有预算占比 / 每次成本 / 余额维度不变。
+
+### 10.3 AI 接口
+
+- 响应新增可选 paths（3 条），结构字段与金额由服务端 core 规则计算，模型只填文字；旧客户端忽略该字段，不影响兼容。
+- 基础模式同样返回 paths，并保留 notice 明确标注「非 AI 成功生成」。
+- 服务端校验：缺少任一路径或字段 → INVALID_RESPONSE → 基础模式；不编造价格、收入、经历、使用频率或回报。
+- 密钥仍仅服务端环境变量；未改动 src/shared/types.ts。
+
+### 10.4 验证
+
+- npx tsx --test src/core/__tests__/core.test.ts src/core/__tests__/analysis.test.ts src/services/__tests__/explanation.test.ts：51 条全部通过。
+- npx tsc --noEmit：0 错误。
+- npm run build：生产构建通过（dist 生成）。
+- 未改 App / Home / store / 全局样式 / 共享类型 / package.json / 锁文件。
+
+### 10.5 交给 A 的事项
+
+1. 将 src/core/__tests__/analysis.test.ts 加入 package.json 的 test 脚本（当前已可手动运行）。
+2. 若要在主页面展示三条 paths，需要在 ExplanationView 增加只读渲染；本分支未改 Home。
+3. 优先级目前复用 Item.importance，未新增共享字段；若需独立优先级字段，请先在 SPRINT 第 7 节登记。

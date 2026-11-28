@@ -24,8 +24,10 @@ const SYSTEM_PROMPT = [
   '你是「平行人生」的消费决策解释助手。',
   '系统已经算好了所有金额，你只能引用它们，禁止重新计算、四舍五入、换算单位或改写任何数字。',
   '只输出简体中文，语气简短、具体，不评判用户，不做财务健康评分，不给投资建议。',
-  '严格输出 JSON：{"headline": string(不超过18字), "benefit": string(不超过60字), "opportunityCost": string(不超过60字), "considerations": string[](2到3条，每条不超过50字)}。',
+  '严格输出 JSON：{"headline": string(不超过18字), "benefit": string(不超过60字), "opportunityCost": string(不超过60字), "considerations": string[](2到3条，每条不超过50字), "paths": [{"id": "keep-all"|"recommended"|"defer", "value": string, "tradeoff": string, "budgetImpact": string, "goalLink": string, "question": string}] (必须恰好三条，id 与输入一致)}。',
   'benefit 说明这套情景能得到什么；opportunityCost 说明因此放弃或占用了什么；considerations 给可执行的核对事项。',
+  'paths 分别为「全部保留 / 预算内推荐 / 暂不购买」三条平行人生路径：value 说明当前选择的价值，tradeoff 说明放弃的已知选择，budgetImpact 说明预算影响，goalLink 说明与用户目标的关系（未填写时明确说明未填写），question 提一个值得进一步考虑的问题。',
+  '禁止编造商品价格、收入、用户经历、使用频率或未来回报；没有依据的财务健康评分一律不要输出；不要根据偏好人格推断收入。',
 ].join('\n');
 
 function safeCents(value) {
@@ -76,6 +78,137 @@ function summarizeScenario({ items, budgetCents, reserveCents = 0 }) {
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null;
+}
+
+/** 在可动用预算内枚举组合：支出最大者优先；>10 件时退化为确定性贪心。 */
+function recommendSubset(items, disposable) {
+  if (disposable <= 0 || items.length === 0) return [];
+
+  if (items.length <= 10) {
+    let best = null;
+    let bestSpend = -1;
+    const total = 1 << items.length;
+    for (let mask = 1; mask < total; mask += 1) {
+      const subset = items.filter((_, index) => (mask & (1 << index)) !== 0);
+      const spend = subset.reduce((sum, item) => sum + Math.max(0, safeCents(item.priceCents)), 0);
+      if (spend > 0 && spend <= disposable && spend > bestSpend) {
+        best = subset;
+        bestSpend = spend;
+      }
+    }
+    return best ?? [];
+  }
+
+  const sorted = [...items].sort((a, b) => b.priceCents - a.priceCents);
+  const kept = [];
+  let spend = 0;
+  for (const item of sorted) {
+    if (spend + item.priceCents <= disposable) {
+      kept.push(item);
+      spend += item.priceCents;
+    }
+  }
+  return kept;
+}
+
+function extractGoal(note) {
+  if (typeof note !== 'string') return '';
+  const match = note.match(/目标：([^；]+)/);
+  return match ? match[1].trim() : '';
+}
+
+/** 三条平行人生路径：结构、金额与取舍全部由服务端规则计算。 */
+function buildCorePaths(payload, summary) {
+  const reserveCents = payload.reserveCents ?? 0;
+  const disposable = computeDisposableCents(payload.budgetCents, reserveCents);
+  const all = payload.keptItems;
+  const recommended = recommendSubset(all, disposable);
+  const recSummary = summarizeScenario({ items: recommended, budgetCents: payload.budgetCents, reserveCents });
+  const dropped = all.filter((item) => !recommended.some((entry) => entry.id === item.id));
+  const names = (list) => list.map((item) => item.name).join('、');
+  const goal = extractGoal(payload.note);
+  const goalLink = (target) =>
+    goal
+      ? `你填写的目标是「${goal}」；该路径占用可动用预算的 ${formatRatio(
+          safeRatio(target.spendCents, target.disposableCents),
+        )}，请确认是否仍为目标留出余量。`
+      : '尚未填写个人目标；补充目标后可评估这笔支出与目标的关系。';
+
+  return [
+    {
+      id: 'keep-all',
+      label: '全部保留',
+      keptIds: all.map((item) => item.id),
+      keptItemNames: all.map((item) => item.name),
+      value: all.length > 0 ? `一次拿到 ${all.length} 件商品：${names(all)}。` : '当前没有候选商品。',
+      tradeoff: '放弃其他未选情景，并把当前可动用预算全部投入这套组合。',
+      budgetImpact: summary.isOverBudget
+        ? `超支 ${formatCents(summary.overspendCents)}，需要从保留金或其他支出中补足。`
+        : `购买后剩余 ${formatCents(summary.balanceCents)}。`,
+      goalLink: goalLink(summary),
+      question: '这些商品里，哪一件最容易被现有物品替代？',
+      spendCents: summary.spendCents,
+      balanceCents: summary.balanceCents,
+    },
+    {
+      id: 'recommended',
+      label: recommended.length > 0 ? '预算内推荐' : '核心优先',
+      keptIds: recommended.map((item) => item.id),
+      keptItemNames: recommended.map((item) => item.name),
+      value:
+        recommended.length > 0
+          ? `在可动用预算内保住 ${recommended.length} 件：${names(recommended)}。`
+          : '可动用预算为 0，暂时无法组合商品。',
+      tradeoff: dropped.length > 0 ? `放弃：${names(dropped)}。` : '没有需要淘汰的商品，取舍空间主要在使用频率上。',
+      budgetImpact: recSummary.isOverBudget
+        ? `仍超支 ${formatCents(recSummary.overspendCents)}。`
+        : `购买后剩余 ${formatCents(recSummary.balanceCents)}，可留作缓冲。`,
+      goalLink: goalLink(recSummary),
+      question: '被淘汰的商品，能否用已有物品或更低成本的替代品满足？',
+      spendCents: recSummary.spendCents,
+      balanceCents: recSummary.balanceCents,
+    },
+    {
+      id: 'defer',
+      label: '暂不购买',
+      keptIds: [],
+      keptItemNames: [],
+      value: `保留 ${formatCents(disposable)} 可动用预算，延后决策。`,
+      tradeoff: all.length > 0 ? `放弃：${names(all)}（当前合计 ${formatCents(summary.spendCents)}）。` : '暂无商品可放弃。',
+      budgetImpact: '支出 ¥0.00，可动用预算全额保留。',
+      goalLink: goalLink({ spendCents: 0, disposableCents: disposable }),
+      question: '如果一周后再决定，你还会选同样的商品吗？',
+      spendCents: 0,
+      balanceCents: disposable,
+    },
+  ];
+}
+
+function readPathText(value, maxLength) {
+  return readText(value, maxLength);
+}
+
+/** 模型只提供文字；结构、金额与商品来自 buildCorePaths。 */
+function mergePathTexts(corePaths, modelPaths) {
+  if (!Array.isArray(modelPaths)) return null;
+  const byId = new Map();
+  for (const raw of modelPaths) {
+    if (!isRecord(raw) || typeof raw.id !== 'string') return null;
+    byId.set(raw.id, raw);
+  }
+  const merged = [];
+  for (const core of corePaths) {
+    const raw = byId.get(core.id);
+    if (!raw) return null;
+    const value = readPathText(raw.value, 300);
+    const tradeoff = readPathText(raw.tradeoff, 300);
+    const budgetImpact = readPathText(raw.budgetImpact, 300);
+    const goalLink = readPathText(raw.goalLink, 300);
+    const question = readPathText(raw.question, 200);
+    if (!value || !tradeoff || !budgetImpact || !goalLink || !question) return null;
+    merged.push({ ...core, value, tradeoff, budgetImpact, goalLink, question });
+  }
+  return merged;
 }
 
 function createRequestId() {
@@ -167,6 +300,7 @@ export function buildBasicExplanation(payload, reason = 'UPSTREAM_ERROR', summar
     opportunityCost,
     considerations,
     summary,
+    paths: buildCorePaths(payload, summary),
     notice: NOTICE_TEXT[reason],
   };
 }
@@ -180,6 +314,13 @@ function buildFacts(payload, summary) {
     超支缺口: formatCents(summary.overspendCents),
     预算占比: formatRatio(safeRatio(summary.spendCents, summary.disposableCents)),
     用户优先级: payload.note ?? '未填写',
+    平行路径: buildCorePaths(payload, summary).map((path) => ({
+      id: path.id,
+      标签: path.label,
+      商品: path.keptItemNames,
+      支出: formatCents(path.spendCents),
+      余额: formatCents(path.balanceCents),
+    })),
   };
 }
 
@@ -212,6 +353,9 @@ function parseModelContent(content, payload, summary) {
     .slice(0, 4);
   if (considerations.length === 0) return 'INVALID_RESPONSE';
 
+  const paths = mergePathTexts(buildCorePaths(payload, summary), parsed.paths);
+  if (!paths) return 'INVALID_RESPONSE';
+
   return {
     mode: 'ai',
     requestId: payload.requestId,
@@ -220,6 +364,7 @@ function parseModelContent(content, payload, summary) {
     opportunityCost,
     considerations,
     summary,
+    paths,
     notice: null,
   };
 }

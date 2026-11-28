@@ -1,3 +1,4 @@
+import { formatCents } from './money';
 import { computeDisposableCents, summarizeScenario, type PricedItem, type ScenarioSummary } from './scenario';
 
 /** 预算大逃杀最多同时展示 6 件商品。 */
@@ -98,4 +99,44 @@ export function suggestBattlePlans(
   });
 
   return plans.slice(0, Math.max(1, maxPlans));
+}
+
+export interface BattleRecommendation extends BattlePlan {
+  droppedItems: BattleItem[];
+  /** 推荐依据：只陈述优先级、预算与商品事实，不含随机因素 */
+  reasons: string[];
+}
+
+export interface RecommendBattlePlanOptions extends SuggestBattlePlansOptions {
+  /** 用户填写的优先级（商品 id，越靠前越重要） */
+  priorityIds?: readonly string[];
+}
+
+/**
+ * 智能组合：在预算约束下按优先级选出唯一推荐方案，并给出可核对的依据。
+ * 与 suggestBattlePlans 同源，结果确定、可复现，不是随机推荐。
+ */
+export function recommendBattlePlan(
+  items: readonly BattleItem[],
+  options: RecommendBattlePlanOptions,
+): BattleRecommendation | null {
+  const plan = suggestBattlePlans(items, { ...options, maxPlans: 1 })[0];
+  if (!plan) return null;
+
+  const keptSet = new Set(plan.keptIds);
+  const droppedItems = items.filter((item) => !keptSet.has(item.id));
+  const priorityIds = options.priorityIds ?? [];
+  const priorityHits = plan.keptItems.filter((item) => priorityIds.includes(item.id)).length;
+
+  return {
+    ...plan,
+    droppedItems,
+    reasons: [
+      `按优先级命中 ${priorityHits} 件商品`,
+      `总支出 ${formatCents(plan.summary.spendCents)}，未超过可动用预算 ${formatCents(plan.summary.disposableCents)}`,
+      droppedItems.length > 0
+        ? `淘汰 ${droppedItems.map((item) => item.name).join('、')} 以保持在预算内`
+        : '所有候选商品都在预算内',
+    ],
+  };
 }

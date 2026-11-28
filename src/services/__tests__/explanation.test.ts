@@ -20,6 +20,32 @@ const aiContent = JSON.stringify({
   benefit: '平板、耳机和课程一起到手。',
   opportunityCost: '超支部分需要从别处补足。',
   considerations: ['确认课程真的会学', '耳机可延后购买'],
+  paths: [
+    {
+      id: 'keep-all',
+      value: '一次拿到三件商品。',
+      tradeoff: '放弃暂不购买的选择。',
+      budgetImpact: '超支 ¥99.00。',
+      goalLink: '请确认目标仍留有余量。',
+      question: '哪一件最容易被替代？',
+    },
+    {
+      id: 'recommended',
+      value: '在预算内保住两件。',
+      tradeoff: '放弃第三件。',
+      budgetImpact: '仍在预算内。',
+      goalLink: '请确认目标仍留有余量。',
+      question: '能否延后购买？',
+    },
+    {
+      id: 'defer',
+      value: '保留可动用预算。',
+      tradeoff: '放弃三件商品。',
+      budgetImpact: '支出 ¥0.00。',
+      goalLink: '请确认目标仍留有余量。',
+      question: '一周后还会选同样的商品吗？',
+    },
+  ],
 });
 
 function modelResponse(content: string): Response {
