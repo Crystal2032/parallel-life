@@ -413,8 +413,937 @@ async function requestModelExplanation(payload, summary, env) {
   }
 }
 
+/* ======================================================================== */
+/* 3.0：价格透镜六维分析（kind = 'lens'）                                    */
+/* 金额、预算、规则参考分全部由服务端确定性计算；模型只生成分析文字。        */
+/* ======================================================================== */
+
+const LENS_DIMENSIONS = [
+  { id: 'practicality', label: '实用性' },
+  { id: 'costPerformance', label: '性价比' },
+  { id: 'useValue', label: '使用价值' },
+  { id: 'irreplaceability', label: '不可替代性' },
+  { id: 'goalFit', label: '目标匹配度' },
+  { id: 'holdingCost', label: '长期持有成本' },
+];
+const LENS_DIMENSION_IDS = new Set(LENS_DIMENSIONS.map((dimension) => dimension.id));
+const PERSONA_TAGS = new Set([
+  'value_hunter',
+  'experience_seeker',
+  'impulse_spark',
+  'steady_planner',
+  'essence_purist',
+]);
+
+/** 3.0 分析接口的降级文案：必须明确写出「未进行 AI 分析」。 */
+const ANALYSIS_NOTICE_TEXT = {
+  AI_NOT_CONFIGURED: '服务端未配置 AI 密钥，当前为规则参考结果（未进行 AI 分析）。',
+  TIMEOUT: 'AI 分析请求超时，已保留规则参考结果（未进行 AI 分析）。',
+  UPSTREAM_ERROR: 'AI 服务暂时不可用，已保留规则参考结果（未进行 AI 分析）。',
+  INVALID_RESPONSE: 'AI 返回内容不符合约定结构，已保留规则参考结果（未进行 AI 分析）。',
+};
+
+const LENS_SYSTEM_PROMPT = [
+  '你是「平行人生」的商品本质价值分析助手，只做消费决策分析，不提供投资建议。',
+  '服务端已经用确定性规则算好金额与参考分，你只能引用，禁止重新计算、换算单位或改写数字。',
+  '禁止编造竞品价格、市场均价、商品参数、评测结论与产品质量；信息不足时必须承认不确定。',
+  '只输出简体中文，语气具体、简短，不评判用户。',
+  '严格输出 JSON：{"dimensions":[{"id":"practicality|costPerformance|useValue|irreplaceability|goalFit|holdingCost","score":1到5的整数或null,"basis":[string],"knownFacts":[string],"uncertainties":[string],"advice":string}](恰好6条，id不重复), "realProblem":string, "overestimatedValue":string, "repeatPurchaseRisk":string, "betterConditions":[string](1到4条), "alternatives":[string](0到4条), "reflectionQuestion":string}。',
+  '每个维度的 basis 说明评分依据（1到3条）；knownFacts 只列输入中出现的事实；uncertainties 说明信息缺口；advice 给出可执行的改善决策建议。',
+  'score 必须能被输入事实支持；没有依据时输出 null 并在 uncertainties 写明缺什么，绝不随机给分。',
+  'realProblem 说明商品真正能解决的问题；overestimatedValue 说明可能被高估的价值；repeatPurchaseRisk 说明重复消费风险；betterConditions 说明更合理的购买条件；alternatives 只允许引用输入中出现的替代品，不得编造型号或价格；reflectionQuestion 提一个最终反思问题。',
+].join('\n');
+
+function readLimitedText(value, maxLength) {
+  if (typeof value !== 'string') return '';
+  return value.trim().slice(0, maxLength);
+}
+
+function readOptionalCents(value) {
+  if (value === null || value === undefined) return { ok: true, value: null };
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return { ok: false };
+  return { ok: true, value };
+}
+
+function extractGoalTokens(goal) {
+  const text = readLimitedText(goal, 40);
+  if (!text) return [];
+  const segments = text.split(/[\s,，、;；/|·.。!！?？:：()（）]+/).filter(Boolean);
+  const tokens = new Set();
+  for (const segment of segments) {
+    if (segment.length >= 2 && segment.length <= 3) tokens.add(segment);
+    if (segment.length >= 4) {
+      for (let index = 0; index + 2 <= segment.length && tokens.size < 16; index += 1) {
+        tokens.add(segment.slice(index, index + 2));
+      }
+      if (segment.length <= 8) tokens.add(segment);
+    }
+  }
+  return [...tokens].slice(0, 16);
+}
+
+function clampScore(value) {
+  return Math.min(5, Math.max(1, Math.round(value)));
+}
+
+export function normalizeLensPayload(value) {
+  if (!isRecord(value)) return null;
+  const availableCents = value.availableCents;
+  if (typeof availableCents !== 'number' || !Number.isSafeInteger(availableCents) || availableCents < 0) {
+    return null;
+  }
+
+  const rawItem = value.item;
+  if (!isRecord(rawItem)) return null;
+  const id = readLimitedText(rawItem.id, 64);
+  const name = readLimitedText(rawItem.name, 40);
+  const priceCents = rawItem.priceCents;
+  const expectedUses = rawItem.expectedUses;
+  const importance = rawItem.importance;
+  if (!id || !name) return null;
+  if (typeof priceCents !== 'number' || !Number.isSafeInteger(priceCents) || priceCents < 0) return null;
+  if (
+    typeof expectedUses !== 'number' ||
+    !Number.isSafeInteger(expectedUses) ||
+    expectedUses < 1 ||
+    expectedUses > 1_000_000
+  ) {
+    return null;
+  }
+  if (!Number.isInteger(importance) || importance < 1 || importance > 5) return null;
+
+  const rawInsight = isRecord(value.insight) ? value.insight : {};
+  const acceptable = readOptionalCents(rawInsight.acceptablePerUseCents);
+  const upkeep = readOptionalCents(rawInsight.annualUpkeepCents);
+  if (!acceptable.ok || !upkeep.ok) return null;
+
+  const persona =
+    typeof value.persona === 'string' && PERSONA_TAGS.has(value.persona) ? value.persona : null;
+
+  return {
+    requestId: readLimitedText(value.requestId, 80) || createRequestId(),
+    availableCents,
+    item: { id, name, priceCents, expectedUses, importance },
+    insight: {
+      purpose: readLimitedText(rawInsight.purpose, 120),
+      model: readLimitedText(rawInsight.model, 60),
+      existingAlternatives: readLimitedText(rawInsight.existingAlternatives, 120),
+      acceptablePerUseCents: acceptable.value,
+      annualUpkeepCents: upkeep.value,
+    },
+    goalLabel: readLimitedText(value.goalLabel, 40),
+    persona,
+  };
+}
+
+function buildLensReference(payload) {
+  const { item, insight, availableCents, goalLabel } = payload;
+  const perUseCents = Math.round(item.priceCents / item.expectedUses);
+  const targetUses =
+    insight.acceptablePerUseCents !== null && insight.acceptablePerUseCents > 0
+      ? Math.ceil(item.priceCents / insight.acceptablePerUseCents)
+      : null;
+  const dimensions = [];
+
+  // 实用性
+  if (!insight.purpose) {
+    dimensions.push({
+      id: 'practicality',
+      score: null,
+      basis: ['未填写商品用途，无法判断它解决的具体问题'],
+      knownFacts: [`价格 ${formatCents(item.priceCents)}`, `重要性 ${item.importance}/5`],
+      uncertainties: ['缺少用途描述：不知道它替代什么、在什么场景使用'],
+      advice: '补充一句用途（例如「替代通勤路上坏掉的旧耳机」），再查看参考分。',
+    });
+  } else {
+    let score = 2;
+    if (item.importance >= 4) score += 2;
+    else if (item.importance === 3) score += 1;
+    else if (item.importance <= 1) score -= 1;
+    if (insight.purpose.length >= 6) score += 1;
+    dimensions.push({
+      id: 'practicality',
+      score: clampScore(score),
+      basis: [`你标记的重要性 ${item.importance}/5`, `用途描述 ${insight.purpose.length} 字`],
+      knownFacts: [
+        `价格 ${formatCents(item.priceCents)}`,
+        `重要性 ${item.importance}/5`,
+        `用途：${insight.purpose}`,
+        ...(insight.model ? [`型号：${insight.model}`] : []),
+      ],
+      uncertainties: [
+        '用途由你自己填写，无法验证是否真的每周发生',
+        ...(insight.model ? [] : ['未填写具体型号，无法判断同型号替代性']),
+      ],
+      advice:
+        item.importance >= 4
+          ? '把用途写成一次可验证的具体场景，买后一周核对它是否真的发生了。'
+          : '先观察一周：这个用途是否每周都会出现？不出现就先不买。',
+    });
+  }
+
+  // 性价比
+  if (insight.acceptablePerUseCents === null) {
+    dimensions.push({
+      id: 'costPerformance',
+      score: null,
+      basis: ['缺少你个人的价格锚点（可接受的单次使用成本）'],
+      knownFacts: [
+        `价格 ${formatCents(item.priceCents)}`,
+        `预计 ${item.expectedUses} 次`,
+        `每次约 ${formatCents(perUseCents)}`,
+      ],
+      uncertainties: ['没有价格锚点时，无法判断这个单次成本对你是否划算'],
+      advice: '填写你能接受的单次使用成本（例如 ¥5），系统会反算需要多少次才达标。',
+    });
+  } else {
+    const ratio = perUseCents / insight.acceptablePerUseCents;
+    const score = ratio <= 0.5 ? 5 : ratio <= 0.85 ? 4 : ratio <= 1 ? 3 : ratio <= 1.5 ? 2 : 1;
+    dimensions.push({
+      id: 'costPerformance',
+      score,
+      basis: [
+        `单次成本 ${formatCents(perUseCents)}`,
+        `你的可接受单次成本 ${formatCents(insight.acceptablePerUseCents)}`,
+        `单次成本是目标锚点的 ${Math.round(ratio * 100)}%`,
+      ],
+      knownFacts: [
+        `价格 ${formatCents(item.priceCents)}`,
+        `预计 ${item.expectedUses} 次`,
+        `每次约 ${formatCents(perUseCents)}`,
+      ],
+      uncertainties: [
+        '按你自己填写的使用次数计算，次数被高估时性价比会同步变差',
+        '未接入市场比价数据，无法判断是否高于同款市场价',
+      ],
+      advice:
+        ratio <= 1
+          ? '当前单次成本已在你的锚点内；仍建议记录实际使用次数。'
+          : targetUses !== null
+            ? `至少用满 ${targetUses} 次，单次成本才会降到 ${formatCents(
+                insight.acceptablePerUseCents,
+              )}；先确认能否做到。`
+            : '当前单次成本高于你的锚点，建议等降价或提高使用频率。',
+    });
+  }
+
+  // 使用价值
+  const useScore =
+    item.expectedUses >= 300 ? 5 : item.expectedUses >= 150 ? 4 : item.expectedUses >= 60 ? 3 : item.expectedUses >= 20 ? 2 : 1;
+  dimensions.push({
+    id: 'useValue',
+    score: useScore,
+    basis: [
+      `预计使用 ${item.expectedUses} 次`,
+      useScore >= 4 ? '属于高频使用区间（≥150 次）' : useScore === 3 ? '属于中频使用区间（60–149 次）' : '属于低频使用区间（<60 次）',
+    ],
+    knownFacts: [`预计使用 ${item.expectedUses} 次`, `重要性 ${item.importance}/5`],
+    uncertainties: ['使用次数是你的估计值，实际可能更低；未考虑闲置与损坏'],
+    advice:
+      item.expectedUses < 30
+        ? '低频商品优先考虑借、租或先用现有物品替代；确认一个月内会用到再买。'
+        : '买后第 4 周记录实际使用次数，低于预期就重新评估。',
+  });
+
+  // 不可替代性
+  if (!insight.existingAlternatives) {
+    dimensions.push({
+      id: 'irreplaceability',
+      score: null,
+      basis: ['未填写已有替代品，无法判断是否重复消费'],
+      knownFacts: [`商品：${item.name}`],
+      uncertainties: ['不知道你家里是否已有能完成同样用途的物品'],
+      advice: '列出家里已有的同类物品；如果有，先试着用满 7 天再决定。',
+    });
+  } else {
+    const negative = /^(无|没有|暂无|none|n\/a|na)$/i.test(insight.existingAlternatives);
+    dimensions.push({
+      id: 'irreplaceability',
+      score: negative ? 5 : 2,
+      basis: negative
+        ? ['你确认目前没有能替代它的物品']
+        : [`你已填写替代品：${insight.existingAlternatives}`, '存在功能重叠，不可替代性偏低'],
+      knownFacts: [`已有替代品：${insight.existingAlternatives}`],
+      uncertainties: ['替代品能否完全覆盖用途，需要你实际对比一次'],
+      advice: negative
+        ? '确认替代品确实缺失后，再检查是否可以用租借或二手过渡。'
+        : '先用已有替代品完成一次同样的任务；如果体验差距不大，就不必重复购买。',
+    });
+  }
+
+  // 目标匹配度
+  if (!goalLabel) {
+    dimensions.push({
+      id: 'goalFit',
+      score: null,
+      basis: ['未填写个人目标，无法评估目标匹配度'],
+      knownFacts: [],
+      uncertainties: ['不知道这笔支出服务于什么目标'],
+      advice: '在主页面填写一个具体目标（例如「今年存下 1 万元」），再查看匹配度。',
+    });
+  } else {
+    const tokens = extractGoalTokens(goalLabel);
+    const text = `${item.name} ${insight.purpose}`;
+    const matched = tokens.filter((token) => token.length >= 2 && text.includes(token));
+    let score = 2;
+    if (matched.length > 0) score = 3;
+    if (matched.length > 0 && item.importance >= 4) score = 4;
+    if (matched.length > 0 && item.importance === 5 && item.expectedUses >= 60) score = 5;
+    dimensions.push({
+      id: 'goalFit',
+      score,
+      basis: [
+        `你的目标：${goalLabel}`,
+        matched.length > 0
+          ? `名称/用途包含目标关键词：${matched.slice(0, 4).join('、')}`
+          : '名称/用途未直接包含目标关键词，按弱相关处理',
+      ],
+      knownFacts: [`目标：${goalLabel}`],
+      uncertainties: ['关键词匹配只是文本参考，是否真正推进目标需要你判断'],
+      advice:
+        matched.length > 0
+          ? '确认它是直接推进目标，还是只是让你感觉更接近目标；只保留直接相关的支出。'
+          : '如果它只是间接相关，优先把钱留给能直接推进目标的项目。',
+    });
+  }
+
+  // 长期持有成本
+  if (insight.annualUpkeepCents === null) {
+    dimensions.push({
+      id: 'holdingCost',
+      score: null,
+      basis: ['未填写每年的维护/耗材/配件预算'],
+      knownFacts: [`价格 ${formatCents(item.priceCents)}`],
+      uncertainties: ['长期持有成本（保养、耗材、配件、维修）未知'],
+      advice: '填写预计每年维护/耗材支出后，可评估它会不会变成持续负担。',
+    });
+  } else {
+    const ratio = item.priceCents > 0 ? insight.annualUpkeepCents / item.priceCents : null;
+    const score = ratio === null ? 5 : ratio <= 0.05 ? 5 : ratio <= 0.15 ? 4 : ratio <= 0.3 ? 3 : ratio <= 0.6 ? 2 : 1;
+    dimensions.push({
+      id: 'holdingCost',
+      score,
+      basis: [
+        `预计每年维护/耗材 ${formatCents(insight.annualUpkeepCents)}`,
+        ratio === null ? '售价为 0，按最低负担处理' : `约占售价的 ${Math.round(ratio * 100)}%`,
+      ],
+      knownFacts: [
+        `价格 ${formatCents(item.priceCents)}`,
+        `年维护 ${formatCents(insight.annualUpkeepCents)}`,
+      ],
+      uncertainties: ['维护成本是你的估计，未包含意外维修与时间成本'],
+      advice:
+        score >= 4
+          ? '长期负担较低；仍建议把耗材写进年度预算。'
+          : '把维护成本摊进单次成本再比较；如果负担高，优先考虑低维护方案。',
+    });
+  }
+
+  const withLabels = dimensions.map((dimension) => ({
+    ...dimension,
+    label: LENS_DIMENSIONS.find((entry) => entry.id === dimension.id)?.label ?? dimension.id,
+  }));
+
+  return {
+    dimensions: withLabels,
+    scoredCount: withLabels.filter((dimension) => dimension.score !== null).length,
+    perUseCents,
+    acceptablePerUseCents: insight.acceptablePerUseCents,
+    targetUses,
+    extraUsesNeeded: targetUses === null ? null : Math.max(0, targetUses - item.expectedUses),
+    budgetShare: availableCents > 0 ? item.priceCents / availableCents : null,
+    balanceAfterCents: availableCents - item.priceCents,
+    overBudget: item.priceCents > availableCents,
+  };
+}
+
+function buildLensNarrative(payload, reference) {
+  const { item, insight, goalLabel } = payload;
+  const scored = reference.dimensions.filter((dimension) => dimension.score !== null);
+  const best = scored.length > 0 ? scored.reduce((a, b) => (b.score > a.score ? b : a)) : null;
+
+  const realProblem = insight.purpose
+    ? `按你填写的信息，它要解决的是「${insight.purpose}」。`
+    : '尚未填写用途，暂时无法确认它真正解决的问题；目前只能看到价格与使用次数。';
+
+  const overestimatedValue = best
+    ? `规则参考分最高的是「${best.label}」（${best.score}/5）；如果使用次数或用途被高估，这项价值会同步缩水。`
+    : '六个维度都缺少足够信息，暂时无法判断哪一项价值可能被高估。';
+
+  const repeatPurchaseRisk = insight.existingAlternatives
+    ? /^(无|没有|暂无|none|n\/a|na)$/i.test(insight.existingAlternatives)
+      ? '你填写了「没有已有替代品」，但建议再检查一次家里是否已有同类物品。'
+      : `你已填写已有替代品「${insight.existingAlternatives}」，存在重复消费风险。`
+    : '未填写已有替代品，无法判断是否存在重复消费。';
+
+  const betterConditions = [];
+  if (reference.overBudget) {
+    betterConditions.push(
+      `把价格降到可动用预算 ${formatCents(payload.availableCents)} 以内，或先淘汰清单里的其他商品。`,
+    );
+  }
+  if (
+    reference.acceptablePerUseCents !== null &&
+    reference.perUseCents > reference.acceptablePerUseCents &&
+    reference.targetUses !== null
+  ) {
+    betterConditions.push(
+      `把使用次数提高到至少 ${reference.targetUses} 次，单次成本才会降到 ${formatCents(
+        reference.acceptablePerUseCents,
+      )}（当前还差 ${reference.extraUsesNeeded ?? 0} 次）。`,
+    );
+  }
+  if (item.expectedUses < 30) {
+    betterConditions.push('先用现有物品、租借或二手完成一次真实使用，再决定是否购买。');
+  }
+  if (goalLabel) {
+    betterConditions.push(`确认它是否直接推进「${goalLabel}」；如果只是间接相关，优先保住预算。`);
+  }
+  if (betterConditions.length === 0) {
+    betterConditions.push('给自己 7 天冷静期，再回来看是否仍然需要它。');
+  }
+
+  const alternatives = [];
+  if (insight.existingAlternatives) alternatives.push(`你填写的已有替代品：${insight.existingAlternatives}`);
+  if (alternatives.length === 0) alternatives.push('尚未填写替代方案；补充已有物品后再比较。');
+
+  const reflectionQuestion =
+    best?.id === 'costPerformance'
+      ? `如果只用到 ${item.expectedUses} 次，你愿意为每次使用付 ${formatCents(reference.perUseCents)} 吗？`
+      : best?.id === 'irreplaceability'
+        ? '家里已有的替代品，为什么不能继续用？'
+        : goalLabel
+          ? `这件商品是在推进「${goalLabel}」，还是只是让你感觉接近目标？`
+          : '如果一周后再决定，你还会买它吗？';
+
+  return {
+    realProblem,
+    overestimatedValue,
+    repeatPurchaseRisk,
+    betterConditions: betterConditions.slice(0, 4),
+    alternatives: alternatives.slice(0, 4),
+    reflectionQuestion,
+  };
+}
+
+function lensAmounts(reference) {
+  return {
+    perUseCents: reference.perUseCents,
+    acceptablePerUseCents: reference.acceptablePerUseCents,
+    targetUses: reference.targetUses,
+    extraUsesNeeded: reference.extraUsesNeeded,
+    budgetShare: reference.budgetShare,
+    balanceAfterCents: reference.balanceAfterCents,
+    overBudget: reference.overBudget,
+  };
+}
+
+export function buildLensBasic(payload, reason = 'UPSTREAM_ERROR') {
+  const reference = buildLensReference(payload);
+  return {
+    mode: 'basic',
+    requestId: payload.requestId,
+    dimensions: reference.dimensions,
+    ...buildLensNarrative(payload, reference),
+    amounts: lensAmounts(reference),
+    notice: ANALYSIS_NOTICE_TEXT[reason],
+  };
+}
+
+function readTextList(value, min, max, maxLength) {
+  if (!Array.isArray(value)) return null;
+  const list = [];
+  for (const entry of value) {
+    const text = readText(entry, maxLength);
+    if (!text) return null;
+    list.push(text);
+  }
+  if (list.length < min || list.length > max) return null;
+  return list;
+}
+
+function parseLensContent(content, payload) {
+  const cleaned = content.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    return 'INVALID_RESPONSE';
+  }
+  if (!isRecord(parsed) || !Array.isArray(parsed.dimensions) || parsed.dimensions.length !== 6) {
+    return 'INVALID_RESPONSE';
+  }
+
+  const seen = new Set();
+  const dimensions = [];
+  for (const raw of parsed.dimensions) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || !LENS_DIMENSION_IDS.has(raw.id)) {
+      return 'INVALID_RESPONSE';
+    }
+    if (seen.has(raw.id)) return 'INVALID_RESPONSE';
+    seen.add(raw.id);
+
+    const score = raw.score;
+    if (score !== null && (typeof score !== 'number' || !Number.isInteger(score) || score < 1 || score > 5)) {
+      return 'INVALID_RESPONSE';
+    }
+    const basis = readTextList(raw.basis, 1, 4, 120);
+    const knownFacts = readTextList(raw.knownFacts, 0, 4, 120);
+    const uncertainties = readTextList(raw.uncertainties, 0, 4, 120);
+    const advice = readText(raw.advice, 160);
+    if (!basis || !knownFacts || !uncertainties || !advice) return 'INVALID_RESPONSE';
+
+    dimensions.push({
+      id: raw.id,
+      label: LENS_DIMENSIONS.find((entry) => entry.id === raw.id)?.label ?? raw.id,
+      score,
+      basis,
+      knownFacts,
+      uncertainties,
+      advice,
+    });
+  }
+  if (seen.size !== LENS_DIMENSIONS.length) return 'INVALID_RESPONSE';
+
+  const realProblem = readText(parsed.realProblem, 200);
+  const overestimatedValue = readText(parsed.overestimatedValue, 200);
+  const repeatPurchaseRisk = readText(parsed.repeatPurchaseRisk, 200);
+  const reflectionQuestion = readText(parsed.reflectionQuestion, 160);
+  const betterConditions = readTextList(parsed.betterConditions, 1, 4, 140);
+  const alternatives = readTextList(parsed.alternatives, 0, 4, 140);
+  if (!realProblem || !overestimatedValue || !repeatPurchaseRisk || !reflectionQuestion) {
+    return 'INVALID_RESPONSE';
+  }
+  if (!betterConditions || !alternatives) return 'INVALID_RESPONSE';
+
+  // 金额永远来自服务端确定性规则，模型返回的任何金额字段都被丢弃。
+  const reference = buildLensReference(payload);
+  return {
+    mode: 'ai',
+    requestId: payload.requestId,
+    dimensions,
+    realProblem,
+    overestimatedValue,
+    repeatPurchaseRisk,
+    betterConditions,
+    alternatives,
+    reflectionQuestion,
+    amounts: lensAmounts(reference),
+    notice: null,
+  };
+}
+
+function buildLensFacts(payload, reference) {
+  const { item, insight } = payload;
+  return {
+    商品: {
+      名称: item.name,
+      型号: insight.model || '未填写',
+      价格: formatCents(item.priceCents),
+      预计使用次数: item.expectedUses,
+      重要性: `${item.importance}/5`,
+      用途: insight.purpose || '未填写',
+      已有替代品: insight.existingAlternatives || '未填写',
+      每年维护成本:
+        insight.annualUpkeepCents === null ? '未填写' : formatCents(insight.annualUpkeepCents),
+    },
+    预算: {
+      可动用预算: formatCents(payload.availableCents),
+      商品占预算: formatRatio(reference.budgetShare),
+      购买后余额: formatCents(reference.balanceAfterCents),
+      是否超预算: reference.overBudget,
+    },
+    单次成本: {
+      每次约: formatCents(reference.perUseCents),
+      可接受单次成本:
+        insight.acceptablePerUseCents === null ? '未填写' : formatCents(insight.acceptablePerUseCents),
+      反算所需次数: reference.targetUses ?? '未填写锚点，无法反算',
+    },
+    用户上下文: {
+      个人目标: payload.goalLabel || '未填写',
+      消费DNA: payload.persona || '未测试',
+    },
+    规则参考分: reference.dimensions.map((dimension) => ({
+      id: dimension.id,
+      分数: dimension.score ?? '信息不足，不评分',
+      依据: dimension.basis,
+    })),
+  };
+}
+
+/* ======================================================================== */
+/* 3.0：预算大逃杀（kind = 'arena'）                                         */
+/* 组合由客户端确定性枚举；服务端复核预算约束，模型只写裁判解释。            */
+/* ======================================================================== */
+
+const ARENA_GOALS = ['practical', 'growth', 'experience', 'reserve', 'balanced'];
+const ARENA_GOAL_SET = new Set(ARENA_GOALS);
+const ARENA_ROUND_IDS = ['round1', 'round2', 'round3', 'round4'];
+const ARENA_ROUND_TITLES = ['真实需求', '使用价值', '替代性', '机会成本'];
+
+const ARENA_SYSTEM_PROMPT = [
+  '你是「平行人生」预算大逃杀的裁判。',
+  '服务端已经枚举好 5 种预算内组合，金额与商品固定，你只能引用，禁止改价、增删商品或重新计算。',
+  '禁止编造市场价、评测、商品参数或用户经历；只解释输入中出现的商品、金额、用途与目标。',
+  '只输出简体中文，语气像 Game Master：简短、有对抗感，但不羞辱用户。',
+  '严格输出 JSON：{"headline":string(不超过24字), "rounds":[{"id":"round1|round2|round3|round4","verdict":string(不超过60字),"commentary":string(不超过140字)}](恰好4条，顺序与输入一致), "plans":[{"goal":"practical|growth|experience|reserve|balanced","verdict":string(不超过30字),"rationale":string(不超过140字),"opportunityCost":string(不超过100字)}](恰好5条，每个 goal 一次), "finalReflection":string(不超过120字)}。',
+  'rounds 分别对应真实需求、使用价值、替代性、机会成本，结合商品重要性、预计使用次数、已有替代品与预算解释竞争关系。',
+  'plans 解释每个组合为什么保留/淘汰这些商品，以及放弃了什么；finalReflection 提一个最终反思问题。',
+].join('\n');
+
+function normalizeArenaItem(raw) {
+  if (!isRecord(raw)) return null;
+  const id = readLimitedText(raw.id, 64);
+  const name = readLimitedText(raw.name, 40);
+  if (!id || !name) return null;
+  const priceCents = raw.priceCents;
+  const importance = raw.importance;
+  const expectedUses = raw.expectedUses;
+  if (typeof priceCents !== 'number' || !Number.isSafeInteger(priceCents) || priceCents < 0) return null;
+  if (!Number.isInteger(importance) || importance < 1 || importance > 5) return null;
+  if (
+    typeof expectedUses !== 'number' ||
+    !Number.isSafeInteger(expectedUses) ||
+    expectedUses < 1 ||
+    expectedUses > 1_000_000
+  ) {
+    return null;
+  }
+  return {
+    id,
+    name,
+    priceCents,
+    importance,
+    expectedUses,
+    purpose: readLimitedText(raw.purpose, 120),
+    existingAlternatives: readLimitedText(raw.existingAlternatives, 120),
+  };
+}
+
+export function normalizeArenaPayload(value) {
+  if (!isRecord(value)) return null;
+  const availableCents = value.availableCents;
+  if (typeof availableCents !== 'number' || !Number.isSafeInteger(availableCents) || availableCents < 0) {
+    return null;
+  }
+  if (!Array.isArray(value.items) || value.items.length > MAX_ITEMS) return null;
+
+  const items = [];
+  const ids = new Set();
+  for (const raw of value.items) {
+    const item = normalizeArenaItem(raw);
+    if (!item || ids.has(item.id)) return null;
+    ids.add(item.id);
+    items.push(item);
+  }
+
+  if (!Array.isArray(value.plans) || value.plans.length !== ARENA_GOALS.length) return null;
+  const seenGoals = new Set();
+  const plans = [];
+  for (const raw of value.plans) {
+    if (!isRecord(raw) || typeof raw.goal !== 'string' || !ARENA_GOAL_SET.has(raw.goal)) return null;
+    if (seenGoals.has(raw.goal)) return null;
+    seenGoals.add(raw.goal);
+    if (!Array.isArray(raw.keptIds) || !raw.keptIds.every((id) => typeof id === 'string')) return null;
+    if (new Set(raw.keptIds).size !== raw.keptIds.length) return null;
+
+    const keptItems = [];
+    for (const id of raw.keptIds) {
+      const item = items.find((entry) => entry.id === id);
+      if (!item) return null;
+      keptItems.push(item);
+    }
+    const spendCents = keptItems.reduce((sum, item) => sum + item.priceCents, 0);
+    if (spendCents > availableCents) return null;
+    const keptSet = new Set(keptItems.map((item) => item.id));
+    plans.push({
+      goal: raw.goal,
+      keptIds: keptItems.map((item) => item.id),
+      keptItems,
+      droppedItems: items.filter((item) => !keptSet.has(item.id)),
+      spendCents,
+      remainingCents: availableCents - spendCents,
+    });
+  }
+  if (seenGoals.size !== ARENA_GOALS.length) return null;
+
+  const persona =
+    typeof value.persona === 'string' && PERSONA_TAGS.has(value.persona) ? value.persona : null;
+
+  return {
+    requestId: readLimitedText(value.requestId, 80) || createRequestId(),
+    availableCents,
+    items,
+    plans,
+    goalLabel: readLimitedText(value.goalLabel, 40),
+    persona,
+  };
+}
+
+function namesOf(items) {
+  return items.length > 0 ? items.map((item) => item.name).join('、') : '无';
+}
+
+export function buildArenaBasic(payload, reason = 'UPSTREAM_ERROR') {
+  const essential = payload.items.filter((item) => item.importance >= 4);
+  const highUse = payload.items.filter((item) => item.expectedUses >= 60);
+  const withAlternatives = payload.items.filter(
+    (item) => item.existingAlternatives && !/^(无|没有|暂无|none|n\/a|na)$/i.test(item.existingAlternatives),
+  );
+  const cheapest = [...payload.plans].sort((a, b) => a.spendCents - b.spendCents)[0];
+
+  const rounds = ARENA_ROUND_IDS.map((id, index) => {
+    if (id === 'round1') {
+      return {
+        id,
+        title: ARENA_ROUND_TITLES[index],
+        verdict: `${essential.length} 件被标记为重要（≥4/5）`,
+        commentary:
+          essential.length > 0
+            ? `重要商品：${namesOf(essential)}。其余商品需要说明没有它时哪个具体场景会受影响。`
+            : '还没有商品被标记为重要，先补充真实使用场景。',
+      };
+    }
+    if (id === 'round2') {
+      return {
+        id,
+        title: ARENA_ROUND_TITLES[index],
+        verdict: `${highUse.length} 件预计使用 ≥60 次`,
+        commentary:
+          highUse.length > 0
+            ? `高频商品：${namesOf(highUse)}；低频商品优先考虑替代或延后。`
+            : '预计使用次数普遍偏低，建议先降低购买件数。',
+      };
+    }
+    if (id === 'round3') {
+      return {
+        id,
+        title: ARENA_ROUND_TITLES[index],
+        verdict:
+          withAlternatives.length > 0
+            ? `${withAlternatives.length} 件已有替代品`
+            : '未填写已有替代品，暂不判重复消费',
+        commentary:
+          withAlternatives.length > 0
+            ? `存在重复消费风险：${namesOf(withAlternatives)}。`
+            : '补充已有替代品后，这一回合才能给出明确淘汰结论。',
+      };
+    }
+    return {
+      id,
+      title: ARENA_ROUND_TITLES[index],
+      verdict: '按重要性顺序分配预算',
+      commentary: cheapest
+        ? `最省方案支出 ${formatCents(cheapest.spendCents)}，剩余 ${formatCents(cheapest.remainingCents)}。`
+        : '没有可用组合。',
+    };
+  });
+
+  const plans = payload.plans.map((plan) => ({
+    goal: plan.goal,
+    verdict:
+      plan.keptItems.length === 0
+        ? '暂不购买'
+        : `保留 ${plan.keptItems.length} 件 · 剩余 ${formatCents(plan.remainingCents)}`,
+    rationale: `${plan.keptItems.length === 0 ? '暂不保留商品' : `保留：${namesOf(plan.keptItems)}`}；总支出 ${formatCents(
+      plan.spendCents,
+    )}；剩余 ${formatCents(plan.remainingCents)}。`,
+    opportunityCost:
+      plan.droppedItems.length > 0
+        ? `淘汰：${namesOf(plan.droppedItems)}。`
+        : '没有淘汰商品，预算全部投入该组合。',
+  }));
+
+  return {
+    mode: 'basic',
+    requestId: payload.requestId,
+    headline: '基础模式：5 种目标组合（未进行 AI 分析）',
+    rounds,
+    plans,
+    finalReflection: '如果一周后再决定，你还会保留同样的商品吗？',
+    notice: ANALYSIS_NOTICE_TEXT[reason],
+  };
+}
+
+function buildArenaFacts(payload) {
+  return {
+    可动用预算: formatCents(payload.availableCents),
+    用户上下文: {
+      个人目标: payload.goalLabel || '未填写',
+      消费DNA: payload.persona || '未测试',
+    },
+    商品: payload.items.map((item) => ({
+      名称: item.name,
+      价格: formatCents(item.priceCents),
+      预算占比: formatRatio(
+        safeRatio(item.priceCents, payload.availableCents),
+      ),
+      重要性: `${item.importance}/5`,
+      预计使用次数: item.expectedUses,
+      每次成本: formatCents(Math.round(item.priceCents / item.expectedUses)),
+      用途: item.purpose || '未填写',
+      已有替代品: item.existingAlternatives || '未填写',
+    })),
+    组合: payload.plans.map((plan) => ({
+      goal: plan.goal,
+      保留: namesOf(plan.keptItems),
+      淘汰: namesOf(plan.droppedItems),
+      支出: formatCents(plan.spendCents),
+      剩余: formatCents(plan.remainingCents),
+    })),
+  };
+}
+
+function parseArenaContent(content, payload) {
+  const cleaned = content.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    return 'INVALID_RESPONSE';
+  }
+  if (!isRecord(parsed)) return 'INVALID_RESPONSE';
+
+  const headline = readText(parsed.headline, 80);
+  const finalReflection = readText(parsed.finalReflection, 160);
+  if (!headline || !finalReflection) return 'INVALID_RESPONSE';
+
+  if (!Array.isArray(parsed.rounds) || parsed.rounds.length !== ARENA_ROUND_IDS.length) {
+    return 'INVALID_RESPONSE';
+  }
+  const rounds = [];
+  for (let index = 0; index < parsed.rounds.length; index += 1) {
+    const raw = parsed.rounds[index];
+    if (!isRecord(raw) || raw.id !== ARENA_ROUND_IDS[index]) return 'INVALID_RESPONSE';
+    const verdict = readText(raw.verdict, 120);
+    const commentary = readText(raw.commentary, 300);
+    if (!verdict || !commentary) return 'INVALID_RESPONSE';
+    rounds.push({ id: raw.id, title: ARENA_ROUND_TITLES[index], verdict, commentary });
+  }
+
+  if (!Array.isArray(parsed.plans) || parsed.plans.length !== ARENA_GOALS.length) {
+    return 'INVALID_RESPONSE';
+  }
+  const byGoal = new Map();
+  for (const raw of parsed.plans) {
+    if (!isRecord(raw) || typeof raw.goal !== 'string' || !ARENA_GOAL_SET.has(raw.goal)) {
+      return 'INVALID_RESPONSE';
+    }
+    if (byGoal.has(raw.goal)) return 'INVALID_RESPONSE';
+    const verdict = readText(raw.verdict, 80);
+    const rationale = readText(raw.rationale, 300);
+    const opportunityCost = readText(raw.opportunityCost, 240);
+    if (!verdict || !rationale || !opportunityCost) return 'INVALID_RESPONSE';
+    byGoal.set(raw.goal, { goal: raw.goal, verdict, rationale, opportunityCost });
+  }
+  if (byGoal.size !== ARENA_GOALS.length) return 'INVALID_RESPONSE';
+
+  // 组合金额由服务端重算结果覆盖，模型只保留文字。
+  const plans = payload.plans.map((plan) => ({ ...byGoal.get(plan.goal), ...plan }));
+
+  return {
+    mode: 'ai',
+    requestId: payload.requestId,
+    headline,
+    rounds,
+    plans,
+    finalReflection,
+    notice: null,
+  };
+}
+
+/* ======================================================================== */
+/* 通用模型调用（结构化 JSON + 超时）                                        */
+/* ======================================================================== */
+
+async function callModel(env, systemPrompt, facts, parse) {
+  const controller = new AbortController();
+  const timeoutMs = Math.min(15000, Math.max(500, Number(env.AI_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS));
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const baseUrl = (env.AI_BASE_URL?.trim() || DEFAULT_BASE_URL).replace(/\/+$/, '');
+    const response = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${env.AI_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: env.AI_MODEL?.trim() || DEFAULT_MODEL,
+        temperature: 0.3,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: JSON.stringify(facts) },
+        ],
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) return 'UPSTREAM_ERROR';
+
+    const data = await response.json();
+    if (!isRecord(data) || !Array.isArray(data.choices) || data.choices.length === 0) {
+      return 'INVALID_RESPONSE';
+    }
+    const first = data.choices[0];
+    if (!isRecord(first) || !isRecord(first.message) || typeof first.message.content !== 'string') {
+      return 'INVALID_RESPONSE';
+    }
+    return parse(first.message.content);
+  } catch (error) {
+    const name = error && typeof error === 'object' && 'name' in error ? error.name : '';
+    return name === 'AbortError' ? 'TIMEOUT' : 'UPSTREAM_ERROR';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handleLens(raw, env) {
+  const payload = normalizeLensPayload(raw);
+  if (!payload) {
+    return { status: 400, body: { error: 'INVALID_PAYLOAD', message: '商品、预算、用途或金额字段不合法' } };
+  }
+  if (!env.AI_API_KEY?.trim()) {
+    return { status: 200, body: buildLensBasic(payload, 'AI_NOT_CONFIGURED') };
+  }
+  const reference = buildLensReference(payload);
+  const result = await callModel(env, LENS_SYSTEM_PROMPT, buildLensFacts(payload, reference), (content) =>
+    parseLensContent(content, payload),
+  );
+  if (typeof result === 'string') {
+    return { status: 200, body: buildLensBasic(payload, result) };
+  }
+  return { status: 200, body: result };
+}
+
+async function handleArena(raw, env) {
+  const payload = normalizeArenaPayload(raw);
+  if (!payload) {
+    return {
+      status: 400,
+      body: { error: 'INVALID_PAYLOAD', message: '商品、组合或预算字段不合法（组合必须全部在预算内）' },
+    };
+  }
+  if (!env.AI_API_KEY?.trim()) {
+    return { status: 200, body: buildArenaBasic(payload, 'AI_NOT_CONFIGURED') };
+  }
+  const result = await callModel(env, ARENA_SYSTEM_PROMPT, buildArenaFacts(payload), (content) =>
+    parseArenaContent(content, payload),
+  );
+  if (typeof result === 'string') {
+    return { status: 200, body: buildArenaBasic(payload, result) };
+  }
+  return { status: 200, body: result };
+}
+
 /** 返回 { status, body }，便于 node:http 直接写回。 */
 export async function handleExplain(raw, env = process.env) {
+  const kind = isRecord(raw) && typeof raw.kind === 'string' ? raw.kind : 'paths';
+  if (kind === 'lens') return handleLens(raw, env);
+  if (kind === 'arena') return handleArena(raw, env);
+
   const payload = normalizePayload(raw);
   if (!payload) {
     return { status: 400, body: { error: 'INVALID_PAYLOAD', message: '预算/商品/金额字段不合法' } };

@@ -1,0 +1,289 @@
+/* 价格透镜 3.0 · B 模块自有样式（不修改 A 的 styles.css） */
+
+.lens3-block {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1.5px solid rgba(16, 16, 16, 0.1);
+}
+
+.lens3-block__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.lens3-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
+.lens3-hint {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  opacity: 0.68;
+}
+
+.lens3-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.lens3-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.lens3-field input,
+.lens3-field textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(16, 16, 16, 0.14);
+  background: #fff;
+  font: inherit;
+  font-weight: 500;
+  resize: vertical;
+}
+
+.lens3-field input:focus,
+.lens3-field textarea:focus {
+  outline: 2px solid rgba(43, 78, 255, 0.35);
+  border-color: rgba(43, 78, 255, 0.6);
+}
+
+.lens3-target {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: linear-gradient(120deg, rgba(228, 255, 0, 0.32), rgba(255, 255, 255, 0.7));
+  border: 1.5px dashed rgba(16, 16, 16, 0.2);
+}
+
+.lens3-target__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  flex-wrap: wrap;
+}
+
+.lens3-target__row input {
+  width: 96px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(16, 16, 16, 0.16);
+  background: #fff;
+  font: inherit;
+}
+
+.lens3-target__result {
+  margin: 8px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.55;
+}
+
+.lens3-badge {
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(16, 16, 16, 0.08);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.lens3-badge.is-ai {
+  background: var(--lime, #e4ff00);
+  color: #121212;
+}
+
+.lens3-radar-wrap {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.lens3-radar svg {
+  display: block;
+  width: 100%;
+  max-width: 260px;
+  height: auto;
+}
+
+.lens3-radar__note {
+  margin: 4px 0 0;
+  font-size: 10px;
+  line-height: 1.5;
+  opacity: 0.66;
+}
+
+.lens3-dims {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.lens3-dim {
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1.5px solid rgba(16, 16, 16, 0.1);
+  border-left: 5px solid var(--coral, #ff5c4d);
+}
+
+.lens3-dim.is-empty {
+  border-left-color: rgba(16, 16, 16, 0.18);
+  opacity: 0.82;
+}
+
+.lens3-dim__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.lens3-score {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--coral, #ff5c4d);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 900;
+}
+
+.lens3-score.is-empty {
+  background: rgba(16, 16, 16, 0.12);
+  color: rgba(16, 16, 16, 0.62);
+}
+
+.lens3-dim__basis {
+  margin: 5px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.lens3-meta {
+  margin: 6px 0 0;
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 2px 6px;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.lens3-meta dt {
+  font-weight: 800;
+  opacity: 0.6;
+}
+
+.lens3-meta dd {
+  margin: 0;
+}
+
+.lens3-dim__advice {
+  margin: 6px 0 0;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(16, 16, 16, 0.12);
+  font-size: 10px;
+  line-height: 1.45;
+  font-weight: 600;
+}
+
+.lens3-persona {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(43, 78, 255, 0.08);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.lens3-ai {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.lens3-ai .lens3-hint {
+  flex: 1 1 220px;
+  margin: 0;
+}
+
+.lens3-narrative {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.lens3-narr-card {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fff;
+  border: 1.5px solid rgba(16, 16, 16, 0.1);
+}
+
+.lens3-narr-card b {
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+.lens3-narr-card p,
+.lens3-narr-card ul {
+  margin: 5px 0 0;
+  padding-left: 0;
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.lens3-narr-card ul {
+  padding-left: 16px;
+}
+
+.lens3-narr-card.is-question {
+  grid-column: 1 / -1;
+  background: var(--lime, #e4ff00);
+  border-color: #121212;
+}
+
+.lens3-narr-card.is-question p {
+  font-size: 13px;
+  font-weight: 900;
+}
+
+@media (max-width: 720px) {
+  .lens3-grid,
+  .lens3-dims,
+  .lens3-narrative {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lens3-radar-wrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lens3-radar svg {
+    margin: 0 auto;
+  }
+}
