@@ -155,7 +155,7 @@ export function Home() {
                     label="占可动用预算"
                     value={formatShare(primaryLens.budgetShare)}
                     hint={formatYuan(available)}
-                    alert={primaryLens.budgetShare > 1}
+                    alert={(primaryLens.budgetShare ?? 0) > 1}
                   />
                   <Stat
                     label="买完还剩"
@@ -315,7 +315,7 @@ export function Home() {
             <span className="ai__meta">
               {explanation.status === 'loading' && '正在生成…'}
               {explanation.status === 'ready' &&
-                (explanation.source === 'ai' ? '模型生成' : '本地生成')}
+                (explanation.explanation?.mode === 'ai' ? '模型生成' : '本地规则降级')}
               {explanation.status === 'error' && '暂不可用'}
               {explanation.status === 'idle' && '基础计算优先展示'}
             </span>
@@ -328,7 +328,23 @@ export function Home() {
               <span />
             </div>
           )}
-          {explanation.status === 'ready' && <p className="ai__text">{explanation.text}</p>}
+          {explanation.status === 'ready' && explanation.explanation && (
+            <div className="ai__body">
+              <p className="ai__headline">{explanation.explanation.headline}</p>
+              <p className="ai__text">{explanation.explanation.benefit}</p>
+              <p className="ai__text ai__text--muted">
+                {explanation.explanation.opportunityCost}
+              </p>
+              <ul className="ai__list">
+                {explanation.explanation.considerations.map((entry) => (
+                  <li key={entry}>{entry}</li>
+                ))}
+              </ul>
+              {explanation.explanation.notice && (
+                <p className="ai__notice">{explanation.explanation.notice}</p>
+              )}
+            </div>
+          )}
           {explanation.status === 'error' && (
             <p className="ai__text ai__text--muted">
               AI 解读暂时不可用，上面的数字计算不受影响。

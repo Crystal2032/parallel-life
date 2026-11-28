@@ -76,9 +76,7 @@ function reviveState(raw: unknown): AppState | null {
   const alternativeIds = Array.isArray(data.alternativeIds)
     ? Array.from(
         new Set(
-          data.alternativeIds.filter(
-            (id): id is string => typeof id === 'string' && ids.has(id) && id !== primaryItemId,
-          ),
+          data.alternativeIds.filter((id): id is string => typeof id === 'string' && ids.has(id)),
         ),
       ).slice(0, MAX_ITEMS)
     : [];
@@ -190,21 +188,12 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'setPrimary': {
       const primaryItemId =
         action.id && state.items.some((item) => item.id === action.id) ? action.id : null;
-      return {
-        ...state,
-        primaryItemId,
-        alternativeIds: state.alternativeIds.filter((id) => id !== primaryItemId),
-      };
+      return { ...state, primaryItemId };
     }
     case 'setAlternatives': {
+      // 组合与主购买对象共用同一份预算，允许组合包含主商品（例如三件全选时的超支验证）
       const ids = Array.from(
-        new Set(
-          action.ids.filter(
-            (id) =>
-              state.items.some((item) => item.id === id) &&
-              id !== state.primaryItemId,
-          ),
-        ),
+        new Set(action.ids.filter((id) => state.items.some((item) => item.id === id))),
       ).slice(0, MAX_ITEMS);
       return { ...state, alternativeIds: ids };
     }

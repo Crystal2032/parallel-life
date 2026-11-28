@@ -61,7 +61,7 @@ interface BattleToolProps {
   items: Item[];                 // 全部商品（≤6）
   availableCents: number;        // 可动用预算，只读
   currentAlternativeIds: string[];
-  primaryItemId: string | null;  // 主购买对象不参与替代组合
+  primaryItemId: string | null;  // 主购买对象：组合允许包含它，这里用于极速推荐优先级
   onCommit: (alternativeIds: string[]) => void; // 回传主页面
   onClose: () => void;
 }
@@ -82,8 +82,9 @@ interface PriceLensProps {
 ### 3.3 AI 解读（服务端）
 
 ```ts
-// 前端 src/services/ai.ts
-POST /api/explain  body: ExplainRequest  →  { text: string; source: 'ai' | 'fallback' }
+// 前端 src/services/explanation.ts
+POST /api/explain  body: ExplanationRequestPayload  →  Explanation
+// Explanation: mode('ai'|'basic') / headline / benefit / opportunityCost / considerations / summary / notice
 ```
 
 `ExplainRequest` 含：`persona`、`goalLabel`、`budgetCents`、`reserveCents`、`availableCents`、`items`、`primaryItemId`、`alternativeIds`、`lens`。
@@ -137,3 +138,6 @@ Vite 将 `/api` 代理到 `127.0.0.1:8787`；生产模式由 `server/index.mjs` 
 | 时间 | 变更 | 提出人 | 状态 |
 | --- | --- | --- | --- |
 | — | 初始版本 v1 | A | 已冻结 |
+| 2026-11-28 | `budgetShare` 允许 `null`（可动用预算为 0） | 整合 | 已生效 |
+| 2026-11-28 | `alternativeIds` 允许包含主商品，组合为整组方案 | 整合 | 已生效 |
+| 2026-11-28 | `/api/explain` 统一为 B 的 `Explanation` 响应结构 | 整合 | 已生效 |

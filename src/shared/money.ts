@@ -13,9 +13,9 @@ export function formatYuan(cents: number): string {
   return `${sign}¥${yuanFormatter.format(Number(yuan.toFixed(2)))}`;
 }
 
-/** 0.372 -> "37%" */
-export function formatShare(ratio: number): string {
-  if (!Number.isFinite(ratio)) return '—';
+/** 0.372 -> "37%"；null / 非法 -> "—" */
+export function formatShare(ratio: number | null | undefined): string {
+  if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return '—';
   return `${Math.round(ratio * 100)}%`;
 }
 

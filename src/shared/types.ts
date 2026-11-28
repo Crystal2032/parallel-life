@@ -60,6 +60,7 @@ export interface BattleToolProps {
   /** 可动用预算 = budgetCents - reserveCents */
   availableCents: number;
   currentAlternativeIds: string[];
+  /** 主购买对象：组合允许包含它，这里仅用于极速推荐的优先级 */
   primaryItemId: string | null;
   /** 提交后回传主页面，写入 alternativeIds */
   onCommit: (alternativeIds: string[]) => void;
@@ -81,8 +82,8 @@ export interface PriceLensProps {
 
 export interface ItemCostBreakdown {
   itemId: string;
-  /** 占可动用预算比例，0..1（可大于 1） */
-  budgetShare: number;
+  /** 占可动用预算比例，0..1（可大于 1）；可动用预算为 0 时为 null */
+  budgetShare: number | null;
   /** 购买后余额（分，可为负） */
   balanceAfterCents: Cents;
   /** 预计每次使用成本（分，四舍五入） */
@@ -91,7 +92,8 @@ export interface ItemCostBreakdown {
 
 export interface ScenarioTotals {
   totalCents: Cents;
-  budgetShare: number;
+  /** 可动用预算为 0 时为 null，展示层显示「—」 */
+  budgetShare: number | null;
   balanceAfterCents: Cents;
   averageCostPerUseCents: Cents;
 }

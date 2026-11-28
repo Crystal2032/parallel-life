@@ -8,7 +8,7 @@ import { formatShare, formatYuan } from '../../shared/money';
 import type { PriceLensProps } from '../../shared/types';
 import { Stat } from '../Stat';
 
-const USE_PRESETS = [30, 100, 300, 500, 730];
+const USE_PRESETS = [10, 30, 100, 156, 300];
 
 export function PriceLens({
   items,
@@ -44,8 +44,8 @@ export function PriceLens({
     );
   }
 
-  const sharePercent = Math.round(lens.budgetShare * 100);
-  const ringPercent = Math.max(0, Math.min(100, sharePercent));
+  const sharePercent = lens.budgetShare === null ? null : Math.round(lens.budgetShare * 100);
+  const ringPercent = sharePercent === null ? 100 : Math.max(0, Math.min(100, sharePercent));
 
   const commitUses = (value: number) => {
     if (!Number.isFinite(value)) return;
@@ -87,9 +87,9 @@ export function PriceLens({
             background: `conic-gradient(var(--coral) ${ringPercent * 3.6}deg, rgba(16, 16, 16, 0.12) 0deg)`,
           }}
           role="img"
-          aria-label={`占可动用预算 ${sharePercent}%`}
+          aria-label={`占可动用预算 ${sharePercent === null ? '无法计算' : `${sharePercent}%`}`}
         >
-          <span>{sharePercent}%</span>
+          <span>{sharePercent === null ? '—' : `${sharePercent}%`}</span>
         </div>
         <div className="lens__summary">
           <p className="lens__name">
@@ -106,13 +106,15 @@ export function PriceLens({
         <Stat
           label="占可动用预算"
           value={formatShare(lens.budgetShare)}
-          hint={`可动用 ${formatYuan(availableCents)}`}
-          alert={lens.budgetShare > 1}
+          hint={
+            availableCents === 0 ? '可动用预算为 0，占比无法计算' : `可动用 ${formatYuan(availableCents)}`
+          }
+          alert={(lens.budgetShare ?? 0) > 1}
         />
         <Stat
-          label="购买后余额"
-          value={formatYuan(lens.balanceAfterCents)}
-          hint="含预留不动"
+          label={lens.balanceAfterCents < 0 ? '购买后超支' : '购买后余额'}
+          value={formatYuan(Math.abs(lens.balanceAfterCents))}
+          hint={lens.balanceAfterCents < 0 ? '真实缺口' : '含预留不动'}
           alert={lens.balanceAfterCents < 0}
         />
         <Stat

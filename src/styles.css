@@ -1008,6 +1008,40 @@ input:focus-visible {
   font-size: 13px;
 }
 
+.ai__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai__headline {
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: -0.01em;
+}
+
+.ai__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.65;
+  opacity: 0.72;
+}
+
+.ai__notice {
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 3px solid var(--yellow);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.6;
+  opacity: 0.62;
+}
+
 .skeleton {
   display: flex;
   flex-direction: column;
@@ -1281,6 +1315,86 @@ input:focus-visible {
 .battle__info em {
   font-style: normal;
   font-size: 10.5px;
+  font-weight: 600;
+  opacity: 0.6;
+}
+
+.battle__rail {
+  height: 12px;
+  margin-top: 2px;
+  overflow: hidden;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--paper);
+}
+
+.battle__rail span {
+  display: block;
+  height: 100%;
+  background: var(--mint);
+  transition: width 0.18s ease;
+}
+
+.battle__rail span.is-over {
+  background: var(--coral);
+}
+
+.battle__balance {
+  margin: 8px 0 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  opacity: 0.72;
+}
+
+.battle__balance.is-over {
+  color: #a81c0c;
+  opacity: 1;
+}
+
+.battle__plans {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 2px dashed rgba(17, 17, 17, 0.25);
+}
+
+.battle__plans-title {
+  margin-bottom: 8px;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.55;
+}
+
+.battle__plan {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 2px dashed var(--ink);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.battle__plan:hover {
+  background: var(--yellow-soft);
+}
+
+.battle__plan b {
+  display: block;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.battle__plan em {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 11px;
   font-weight: 600;
   opacity: 0.6;
 }
