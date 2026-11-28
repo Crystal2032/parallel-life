@@ -1,7 +1,42 @@
-node_modules
-dist
-*.local
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+dist-ssr/
+
+# 缓存
+.vite/
+.cache/
+coverage/
+*.tsbuildinfo
+
+# 日志
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 本地环境与密钥（保留不含真实密钥的模板）
 .env
 .env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.keystore
+secrets/
+
+# 编辑器 / 操作系统
 .DS_Store
-npm-debug.log*
+Thumbs.db
+.idea/
+.vscode/
+!.vscode/extensions.json
+
+# 工具生成的临时分享包
+.trae-html-share-packages/
+
+# 本地覆盖
+*.local
