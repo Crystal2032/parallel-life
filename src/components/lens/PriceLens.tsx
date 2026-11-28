@@ -80,7 +80,8 @@ export function PriceLens({
   }
 
   const sharePercent = lens.budgetShare === null ? null : Math.round(lens.budgetShare * 100);
-  const ringPercent = sharePercent === null ? 100 : Math.max(0, Math.min(100, sharePercent));
+  // 占比无法计算（可动用预算为 0）时不画满环，避免与「—」文案矛盾
+  const ringPercent = sharePercent === null ? 0 : Math.max(0, Math.min(100, sharePercent));
 
   const commitUses = (value: number) => {
     if (!Number.isFinite(value)) return;
